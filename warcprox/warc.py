@@ -37,7 +37,8 @@ class WarcRecordBuilder:
     def format_warc_date(self, dt):
         return dt.strftime('%Y-%m-%dT%H:%M:%SZ').encode('ascii')
 
-    def _build_response_principal_record(self, recorded_url, warc_date):
+    def _build_response_principal_record(self, recorded_url, warc_date,
+            page_id=None, page_phase=None):
         """Builds response or revisit record, whichever is appropriate."""
         if hasattr(recorded_url, "dedup_info") and recorded_url.dedup_info:
             # revisit record
@@ -58,7 +59,8 @@ class WarcRecordBuilder:
                         recorded_url.payload_digest, self.base32),
                     profile=warctools.WarcRecord.PROFILE_IDENTICAL_PAYLOAD_DIGEST,
                     content_type=hanzo.httptools.ResponseMessage.CONTENT_TYPE,
-                    remote_ip=recorded_url.remote_ip)
+                    remote_ip=recorded_url.remote_ip,
+                    page_id=page_id, page_phase=page_phase)
         else:
             # response record
             return self.build_warc_record(
@@ -69,19 +71,29 @@ class WarcRecordBuilder:
                     remote_ip=recorded_url.remote_ip,
                     payload_digest=warcprox.digest_str(
                         recorded_url.payload_digest, self.base32),
-                    truncated=recorded_url.truncated)
+                    truncated=recorded_url.truncated,
+                    page_id=page_id, page_phase=page_phase)
 
     def build_warc_records(self, recorded_url):
         """Returns a tuple of hanzo.warctools.warc.WarcRecord (principal_record, ...)"""
         warc_date = self.format_warc_date(recorded_url.timestamp)
 
+        page_id = None
+        page_phase = None
+        if recorded_url.warcprox_meta:
+            page_id = recorded_url.warcprox_meta.get('page-id')
+            page_phase = recorded_url.warcprox_meta.get('page-phase')
+
         if recorded_url.response_recorder:
-            principal_record = self._build_response_principal_record(recorded_url, warc_date)
+            principal_record = self._build_response_principal_record(
+                    recorded_url, warc_date,
+                    page_id=page_id, page_phase=page_phase)
             request_record = self.build_warc_record(url=recorded_url.url,
                     warc_date=warc_date, data=recorded_url.request_data,
                     warc_type=warctools.WarcRecord.REQUEST,
                     content_type=hanzo.httptools.RequestMessage.CONTENT_TYPE,
-                    concurrent_to=principal_record.id)
+                    concurrent_to=principal_record.id,
+                    page_id=page_id, page_phase=page_phase)
             return principal_record, request_record
         else:
             principal_record = self.build_warc_record(
@@ -91,14 +103,15 @@ class WarcRecordBuilder:
                     content_type=recorded_url.content_type.encode("latin1"),
                     payload_digest=warcprox.digest_str(
                         recorded_url.payload_digest, self.base32),
-                    content_length=recorded_url.size)
+                    content_length=recorded_url.size,
+                    page_id=page_id, page_phase=page_phase)
             return (principal_record,)
 
     def build_warc_record(self, url, warc_date=None, recorder=None, data=None,
         concurrent_to=None, warc_type=None, content_type=None, remote_ip=None,
         profile=None, refers_to=None, refers_to_target_uri=None,
         refers_to_date=None, payload_digest=None, truncated=None,
-        content_length=None):
+        content_length=None, page_id=None, page_phase=None):
 
         if warc_date is None:
             warc_date = self.format_warc_date(datetime.datetime.now(datetime.timezone.utc))
@@ -123,6 +136,12 @@ class WarcRecordBuilder:
             headers.append((warctools.WarcRecord.REFERS_TO_DATE, refers_to_date))
         if concurrent_to is not None:
             headers.append((warctools.WarcRecord.CONCURRENT_TO, concurrent_to))
+        if page_id is not None:
+            headers.append((b'WARC-Page-ID',
+                page_id.encode('latin1') if isinstance(page_id, str) else page_id))
+        if page_phase is not None:
+            headers.append((b'WARC-Page-Phase',
+                page_phase.encode('latin1') if isinstance(page_phase, str) else page_phase))
         if content_type is not None:
             headers.append((warctools.WarcRecord.CONTENT_TYPE, content_type))
         # truncated value may be 'length' or 'time'
